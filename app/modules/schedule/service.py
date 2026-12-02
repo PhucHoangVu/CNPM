@@ -145,7 +145,7 @@ def create_showtime(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Create a DRAFT showtime after validating catalog status and room buffer."""
-    actor_obj = _require_role(actor, ("SCHEDULER", "ADMIN"))
+    actor_obj = _require_role(actor, ("SCHEDULER",))
     valid_film_id = _require_positive_int(film_id, "film_id")
     valid_room_id = _require_positive_int(room_id, "room_id")
     valid_start_at = _require_positive_int(start_at, "start_at")
@@ -250,7 +250,7 @@ def update_showtime(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Update a showtime with optimistic locking and room/buffer validation."""
-    actor_obj = _require_role(actor, ("SCHEDULER", "ADMIN"))
+    actor_obj = _require_role(actor, ("SCHEDULER",))
     valid_show_id = _require_positive_int(show_id, "show_id")
     valid_revision = _require_positive_int(revision, "revision")
     valid_film_id = (
@@ -296,16 +296,16 @@ def update_showtime(
                 400,
             )
 
-        valid_tickets = repository.count_valid_tickets(conn, valid_show_id)
+        issued_tickets = repository.count_tickets_for_showtime(conn, valid_show_id)
         changing_schedule = (
             (valid_film_id is not None and valid_film_id != show["film_id"])
             or (valid_room_id is not None and valid_room_id != show["room_id"])
             or (valid_start_at is not None and valid_start_at != show["start_at"])
         )
-        if valid_tickets > 0 and changing_schedule:
+        if issued_tickets > 0 and changing_schedule:
             raise ScheduleError(
                 "INVALID_INPUT",
-                "Suất đã phát hành vé không thể sửa trực tiếp lịch.",
+                "Suất chiếu đã từng phát hành vé không thể sửa phim, phòng hoặc khung giờ chiếu.",
                 400,
             )
 
@@ -352,9 +352,11 @@ def update_showtime(
 
         new_end_at = (
             show["end_at"]
-            if valid_tickets > 0
+            if issued_tickets > 0
             else new_start_at + film["duration_min"] * 60_000
         )
+        new_film_title = show["film_title"] if issued_tickets > 0 else film["title"]
+        new_room_name = show["room_name"] if issued_tickets > 0 else room["name"]
 
         conflicts = repository.find_conflicting_showtimes(
             conn,
@@ -400,8 +402,8 @@ def update_showtime(
                 "room_id": new_room_id,
                 "start_at": new_start_at,
                 "end_at": new_end_at,
-                "film_title": film["title"],
-                "room_name": room["name"],
+                "film_title": new_film_title,
+                "room_name": new_room_name,
                 "price_vnd": new_price_vnd,
             },
         )
@@ -452,7 +454,7 @@ def publish_showtime(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Recheck latest film/room/conflicts and publish a DRAFT showtime with seat snapshot."""
-    actor_obj = _require_role(actor, ("SCHEDULER", "ADMIN"))
+    actor_obj = _require_role(actor, ("SCHEDULER",))
     valid_show_id = _require_positive_int(show_id, "show_id")
     valid_revision = _require_positive_int(revision, "revision")
     valid_now_ms = (
@@ -589,7 +591,7 @@ def cancel_showtime(
     now_ms: int | None = None,
 ) -> dict[str, Any]:
     """Cancel a published showtime, enforcing MANAGER role when VALID tickets exist."""
-    actor_obj = _require_role(actor, ("SCHEDULER", "MANAGER", "ADMIN"))
+    actor_obj = _require_role(actor, ("SCHEDULER", "MANAGER"))
     valid_show_id = _require_positive_int(show_id, "show_id")
     valid_revision = _require_positive_int(revision, "revision")
     valid_now_ms = (

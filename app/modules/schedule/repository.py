@@ -213,6 +213,16 @@ def count_valid_tickets(conn: sqlite3.Connection, show_id: int) -> int:
     return int(row["cnt"]) if row is not None else 0
 
 
+def count_tickets_for_showtime(conn: sqlite3.Connection, show_id: int) -> int:
+    """Count all tickets ever issued for the showtime regardless of status."""
+    _prepare_conn(conn)
+    row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM tickets WHERE show_id = ?",
+        (show_id,),
+    ).fetchone()
+    return int(row["cnt"]) if row is not None else 0
+
+
 def mark_tickets_needs_refund_or_exchange(
     conn: sqlite3.Connection, show_id: int, now_ms: int
 ) -> int:

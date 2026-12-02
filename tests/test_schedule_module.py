@@ -646,3 +646,229 @@ def test_unlisted_film_and_auth_checks(db_env: dict[str, Any]) -> None:
     )
     assert resp_cancel.status_code == 200
     assert resp_cancel.get_json()["state"] == "CANCELLED"
+
+
+def test_update_showtime_blocks_schedule_change_after_tickets_refunded(
+    db_env: dict[str, Any],
+) -> None:
+    conn: sqlite3.Connection = db_env["conn"]
+    scheduler: Actor = db_env["actors"]["SCHEDULER"]
+    customer: Actor = db_env["actors"]["CUSTOMER"]
+    film_id: int = db_env["listed_film_id"]
+    room_id: int = db_env["room_id"]
+    seat_ids: list[int] = db_env["seat_ids"]
+
+    t_pub = T_18_00 - 1_000_000
+    t_order = t_pub + 10_000
+    t_refund = t_order + 5_000
+
+    draft = create_showtime(
+        conn, scheduler, film_id=film_id, room_id=room_id, start_at=T_18_00, price_vnd=80_000
+    )
+    pub = publish_showtime(
+        conn, scheduler, show_id=draft["show_id"], revision=draft["revision"], now_ms=t_pub
+    )
+    show_id = pub["show_id"]
+
+    conn.execute("BEGIN IMMEDIATE")
+    cur_f2 = conn.execute(
+        "INSERT INTO films (title, duration_min, is_listed) VALUES (?, ?, 1)",
+        ("Phim Moi", 100),
+    )
+    film2_id = int(cur_f2.lastrowid)
+
+    cur_r2 = conn.execute(
+        "INSERT INTO rooms (name, is_active) VALUES (?, 1)",
+        ("Phong 02",),
+    )
+    room2_id = int(cur_r2.lastrowid)
+    conn.execute(
+        "INSERT INTO seats (room_id, label, is_enabled) VALUES (?, 'B1', 1)",
+        (room2_id,),
+    )
+
+    cur_order = conn.execute(
+        """
+        INSERT INTO booking_orders (code, show_id, actor_id, channel, kind, state, held_at, expires_at)
+        VALUES (?, ?, ?, 'ONLINE', 'SALE', 'REFUND_REQUIRED', ?, ?)
+        """,
+        ("ORD-REF-001", show_id, customer.id, t_order, t_order + 600_000),
+    )
+    order_id = int(cur_order.lastrowid)
+    conn.execute(
+        """
+        INSERT INTO order_items (order_id, show_id, seat_id, position, price_vnd)
+        VALUES (?, ?, ?, 1, 80000)
+        """,
+        (order_id, show_id, seat_ids[0]),
+    )
+    conn.execute(
+        """
+        INSERT INTO tickets (
+            code, order_id, original_order_id, show_id, seat_id, price_vnd,
+            status, issued_at, invalidated_at
+        )
+        VALUES (?, ?, ?, ?, ?, 80000, 'REFUNDED', ?, ?)
+        """,
+        ("TKT-REF-001", order_id, order_id, show_id, seat_ids[0], t_order, t_refund),
+    )
+    conn.execute("COMMIT")
+
+    # Even with zero VALID tickets remaining, film/room/time cannot be changed.
+    for kwargs in (
+        {"film_id": film2_id},
+        {"start_at": T_18_00 + 600_000},
+        {"room_id": room2_id},
+    ):
+        with pytest.raises(ScheduleError) as exc_info:
+            update_showtime(
+                conn,
+                scheduler,
+                show_id=show_id,
+                revision=pub["revision"],
+                **kwargs,
+            )
+        assert exc_info.value.code == "INVALID_INPUT"
+        assert exc_info.value.http_status == 400
+
+    # Original snapshot fields used for ticket reconciliation remain intact.
+    row = conn.execute(
+        """
+        SELECT film_id, room_id, start_at, end_at, film_title, room_name, revision
+        FROM showtimes WHERE id = ?
+        """,
+        (show_id,),
+    ).fetchone()
+    assert row["film_id"] == film_id
+    assert row["room_id"] == room_id
+    assert row["start_at"] == T_18_00
+    assert row["end_at"] == T_20_00
+    assert row["film_title"] == "Phim Hanh Dong"
+    assert row["room_name"] == "Phong 01"
+    assert row["revision"] == 2
+
+    # Unsold showtime remains editable per FR-03-04.
+    unsold = create_showtime(
+        conn, scheduler, film_id=film_id, room_id=room_id, start_at=T_20_15, price_vnd=90_000
+    )
+    new_start = T_20_15 + 60_000
+    updated_unsold = update_showtime(
+        conn,
+        scheduler,
+        show_id=unsold["show_id"],
+        revision=unsold["revision"],
+        film_id=film2_id,
+        start_at=new_start,
+    )
+    assert updated_unsold["revision"] == 2
+    assert updated_unsold["start_at"] == new_start
+    assert updated_unsold["end_at"] == new_start + 100 * 60_000
+
+
+def test_role_permissions_strict_table_4_4_ac17(db_env: dict[str, Any]) -> None:
+    conn: sqlite3.Connection = db_env["conn"]
+    db_path: Path = db_env["db_path"]
+    admin: Actor = db_env["actors"]["ADMIN"]
+    scheduler: Actor = db_env["actors"]["SCHEDULER"]
+    manager: Actor = db_env["actors"]["MANAGER"]
+    film_id: int = db_env["listed_film_id"]
+    room_id: int = db_env["room_id"]
+
+    # ADMIN and MANAGER cannot create showtimes.
+    for forbidden_actor in (admin, manager):
+        with pytest.raises(ScheduleError) as exc_info:
+            create_showtime(
+                conn,
+                forbidden_actor,
+                film_id=film_id,
+                room_id=room_id,
+                start_at=T_18_00,
+                price_vnd=80_000,
+            )
+        assert exc_info.value.code == "FORBIDDEN"
+        assert exc_info.value.http_status == 403
+
+    # SCHEDULER creates draft showtime; ADMIN and MANAGER cannot update or publish it.
+    draft = create_showtime(
+        conn, scheduler, film_id=film_id, room_id=room_id, start_at=T_18_00, price_vnd=80_000
+    )
+    for forbidden_actor in (admin, manager):
+        with pytest.raises(ScheduleError) as upd_exc:
+            update_showtime(
+                conn,
+                forbidden_actor,
+                show_id=draft["show_id"],
+                revision=draft["revision"],
+                price_vnd=85_000,
+            )
+        assert upd_exc.value.code == "FORBIDDEN"
+        assert upd_exc.value.http_status == 403
+
+        with pytest.raises(ScheduleError) as pub_exc:
+            publish_showtime(
+                conn,
+                forbidden_actor,
+                show_id=draft["show_id"],
+                revision=draft["revision"],
+            )
+        assert pub_exc.value.code == "FORBIDDEN"
+        assert pub_exc.value.http_status == 403
+
+    # ADMIN also cannot cancel published showtimes via service or create via HTTP.
+    pub1 = publish_showtime(
+        conn, scheduler, show_id=draft["show_id"], revision=draft["revision"]
+    )
+    with pytest.raises(ScheduleError) as cancel_exc:
+        cancel_showtime(
+            conn,
+            admin,
+            show_id=pub1["show_id"],
+            revision=pub1["revision"],
+            reason="Thu quyen ADMIN",
+        )
+    assert cancel_exc.value.code == "FORBIDDEN"
+    assert cancel_exc.value.http_status == 403
+
+    app = Flask(__name__)
+    app.config["TESTING"] = True
+    app.config["DATABASE"] = str(db_path)
+    app.config["CURRENT_ACTOR_PROVIDER"] = lambda: admin
+    app.register_blueprint(schedule_bp)
+    resp_admin_http = app.test_client().post(
+        "/api/showtimes",
+        json={
+            "film_id": film_id,
+            "room_id": room_id,
+            "start_at": T_20_15,
+            "price_vnd": 90_000,
+        },
+    )
+    assert resp_admin_http.status_code == 403
+    assert resp_admin_http.get_json()["error"] == "FORBIDDEN"
+
+    # MANAGER can cancel a published showtime (with 0 tickets too).
+    mgr_cancel = cancel_showtime(
+        conn,
+        manager,
+        show_id=pub1["show_id"],
+        revision=pub1["revision"],
+        reason="Quan ly huy suat",
+    )
+    assert mgr_cancel["state"] == "CANCELLED"
+
+    # SCHEDULER can cancel a published showtime that has 0 VALID tickets.
+    draft2 = create_showtime(
+        conn, scheduler, film_id=film_id, room_id=room_id, start_at=T_20_15, price_vnd=90_000
+    )
+    pub2 = publish_showtime(
+        conn, scheduler, show_id=draft2["show_id"], revision=draft2["revision"]
+    )
+    sched_cancel = cancel_showtime(
+        conn,
+        scheduler,
+        show_id=pub2["show_id"],
+        revision=pub2["revision"],
+        reason="Dieu phoi huy suat chua ban ve",
+    )
+    assert sched_cancel["state"] == "CANCELLED"
+
