@@ -1,0 +1,2 @@
+Phúc ơi, đây là phần mô-đun giao dịch vé của Hoàng cho Chương 5.1 (FR-07 đến FR-12). Trong gói có `db/schema.sql`, `ticket_service.py`, API Flask và 4 test đã chạy đạt. Nhờ Phúc đưa nguyên thư mục vào repo, chạy theo README, rồi ghép dữ liệu suất chiếu/sơ đồ ghế của Bình vào các bảng `showtimes` và `showtime_seats`. Giữ nguyên tên bảng, trạng thái và các API để Tiến test tiếp. Nội dung viết báo cáo để ghép vào Chương 5.1 nằm ở `NOI_DUNG_CHUONG_5_1.md`.
+
