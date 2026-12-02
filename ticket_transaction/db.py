@@ -26,6 +26,8 @@ def initialize(path: str | Path = DEFAULT_DB) -> None:
     schema = schema_path.read_text(encoding="utf-8")
     connection = connect(path)
     try:
+        if connection.execute("PRAGMA user_version").fetchone()[0] == 1:
+            return
         connection.executescript(schema)
     finally:
         connection.close()

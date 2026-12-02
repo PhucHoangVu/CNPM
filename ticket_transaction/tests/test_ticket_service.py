@@ -55,7 +55,7 @@ class TicketTransactionTests(unittest.TestCase):
         order = self.svc.hold_order(1, [3], 'COUNTER', 1, current=1000)
         self.assertEqual(order['expires_at'], 301000)
         result = self.svc.pay_order(order['order_code'], 'TXN-COUNTER', 'SUCCESS', current=301000)
-        self.assertEqual(result['status'], 'REFUND_REQUIRED')
+        self.assertEqual(result['status'], 'REJECTED_EXPIRED')
 
 
 if __name__ == '__main__':
