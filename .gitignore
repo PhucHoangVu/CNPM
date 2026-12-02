@@ -1,3 +1,4 @@
+
 # Python
 __pycache__/
 *.py[cod]
@@ -10,13 +11,16 @@ htmlcov/
 .venv/
 venv/
 env/
+ticket_transaction/.venv/
 
 # SQLite runtime files
 *.db
 *.db-wal
 *.db-shm
+ticket_transaction/data/
 
 # Environment & OS
 .env
 .DS_Store
 Thumbs.db
+
